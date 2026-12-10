@@ -1,0 +1,11 @@
+data/secrets/
+data/runs/
+node_modules/
+tmp/
+data/*.json
+data/*.xlsx
+data/*.png
+data/*.ndjson
+__pycache__/
+*.pyc
+*.log
