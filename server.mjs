@@ -35,6 +35,10 @@ const optionsCatalogCache = new Map();
 const wmsAuthCache = new Map();
 let historyWriteQueue = Promise.resolve();
 const wmsAuthBrokerUrl = "http://172.16.8.95:5050/api-default-headers";
+const shangtongAuthCache = new Map();
+const flaskRoot = process.env.SHANGTONG_FLASK_ROOT || "";
+const flaskPython = process.env.SHANGTONG_FLASK_PYTHON || (isWin ? queryDbPython : "python3");
+const shangtongLoginScript = path.join(root, "scripts", "shangtong-auto-login.py");
 
 const sharedPaths = {
   importScript: importRunner,
@@ -159,6 +163,40 @@ async function ensureWmsAuth(environment, location) {
   wmsAuthCache.set(wmsAuthCacheKey(environment, normalizedLocation), auth);
   return auth;
 }
+
+function shangtongAuthCacheKey(environment, location) {
+  return `${environment.id}:${location === "Guangzhou" ? "GUANGZHOU" : "QUANZHOU"}`;
+}
+
+function runtimeCookiePath(environment) {
+  return process.env.SHANGTONG_COOKIE_PATH || path.join(dataDir, "secrets", `${environment.id}.cookie.txt`);
+}
+
+async function ensureShangtongAuth(environment, location) {
+  const key = shangtongAuthCacheKey(environment, location);
+  const cached = shangtongAuthCache.get(key);
+  if (cached && cached.expiresAt > Date.now() + 60000) return cached;
+  if (!flaskRoot) return null;
+  const loc = location === "Guangzhou" ? "GUANGZHOU" : "QUANZHOU";
+  const stdout = await runFile(flaskPython, [shangtongLoginScript, "--env", environment.wmsAuthEnvironment || environment.id, "--location", loc], {
+    timeout: 30000,
+    env: { SHANGTONG_FLASK_ROOT: flaskRoot, PYTHONPATH: flaskRoot },
+  });
+  const parts = String(stdout || "").trim().split(/\r?\n/).filter(Boolean);
+  const line = parts.length ? parts[parts.length - 1] : "{}";
+  let payload = {};
+  try { payload = JSON.parse(line); } catch { payload = {}; }
+  const cookie = String(payload.cookie || "").trim();
+  if (!cookie) throw new Error("shangtong auto login returned empty cookie");
+  const cookieFile = runtimeCookiePath(environment);
+  await fs.mkdir(path.dirname(cookieFile), { recursive: true });
+  await fs.writeFile(cookieFile, cookie, "utf8");
+  environment.cookiePath = cookieFile;
+  const auth = { cookie, cookiePath: cookieFile, expiresAt: Date.now() + 6 * 60 * 60 * 1000 };
+  shangtongAuthCache.set(key, auth);
+  return auth;
+}
+
 
 function wmsAuthStatus(environment, location) {
   const normalizedLocation = location === "Guangzhou" ? "GUANGZHOU" : "QUANZHOU";
@@ -871,7 +909,10 @@ async function api(request, response, pathname) {
   if (request.method === "GET" && pathname === "/api/preflight") {
     const checks = await checkedEnvironmentDependencies(environment);
     const loginManagedKeys = environment.credentialPromptOnMissing ? ["credential", "cookie"] : [];
-    const shangtongCredentialReady = await exists(environment.credentialPath);
+    let shangtongCredentialReady = await exists(environment.credentialPath);
+    if (!shangtongCredentialReady) {
+      try { shangtongCredentialReady = Boolean(await ensureShangtongAuth(environment, environment.defaultLocation)); } catch {}
+    }
     let wmsAuthError = "";
     try { await ensureWmsAuth(environment, environment.defaultLocation); } catch (error) {
       wmsAuthError = error instanceof Error ? error.message : String(error);
@@ -1024,17 +1065,25 @@ async function api(request, response, pathname) {
     input.environment = environmentId;
     if (!environment.executionEnabled) return json(response, 409, { message: environment.setupMessage });
     const hasStoredShangtongCredential = await exists(environment.credentialPath);
-    if (environment.credentialPromptOnMissing && !runtimeAuth && !hasStoredShangtongCredential) {
+    let autoShangtongAuth = null;
+    if (!runtimeAuth && !hasStoredShangtongCredential) {
+      try { autoShangtongAuth = await ensureShangtongAuth(environment, input.location); } catch (error) {
+        if (!environment.credentialPromptOnMissing) {
+          return json(response, 401, { message: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    }
+    if (environment.credentialPromptOnMissing && !runtimeAuth && !hasStoredShangtongCredential && !autoShangtongAuth) {
       return json(response, 401, { code: "SHANGTONG_LOGIN_REQUIRED", message: `请输入${environment.label}登录账号和密码` });
     }
     try {
       if (runtimeAuth) await validateAndSaveShangtongCredential(environment, runtimeAuth);
-      else if (environment.credentialPromptOnMissing) await validateSavedShangtongCredential(environment);
+      else if (environment.credentialPromptOnMissing && hasStoredShangtongCredential && !autoShangtongAuth) await validateSavedShangtongCredential(environment);
     } catch (error) {
       const reason = redact(error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").trim();
       return json(response, 401, {
         code: "SHANGTONG_LOGIN_REQUIRED",
-        message: `${environment.label}登录未建立商通会话：${reason || "认证失败"}`,
+        message: `${environment.label}登录未建立商通会话：${reason || "验证失败"}`,
       });
     }
     const allowed = Object.keys(stepMeta);
@@ -1042,7 +1091,7 @@ async function api(request, response, pathname) {
     if (!steps.length) return json(response, 400, { message: "请至少选择一个执行步骤" });
     const dependencyChecks = await checkedEnvironmentDependencies(environment);
     const ignoredDependencyKeys = [
-      ...(runtimeAuth ? ["credential", "cookie"] : []),
+      ...(runtimeAuth || autoShangtongAuth ? ["credential", "cookie"] : []),
       "dbConfig",
       "wmsDbConfig",
     ];
