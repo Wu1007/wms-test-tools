@@ -14,20 +14,22 @@ const historyFile = path.join(dataDir, "history.json");
 const skuLibraryFile = path.join(dataDir, "sku-library.json");
 const optionsCacheFile = path.join(dataDir, "shangtong-options-cache.json");
 const execFileAsync = promisify(execFile);
-const powershellPath = "C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell/pwsh.exe";
+const isWin = process.platform === "win32";
+const winRuntime = "C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies";
+const powershellPath = process.env.SHANGTONG_PWSH || (isWin ? path.join(winRuntime, "native", "powershell", "pwsh.exe") : "pwsh");
 const shangtongDbScript = path.join(root, "scripts", "shangtong-db.ps1");
 const shangtongQueryWrapper = path.join(root, "scripts", "query-shangtong.ps1");
 const importRunner = path.join(root, "scripts", "import-shangtong-order.ps1");
 const credentialSaver = path.join(root, "scripts", "save-shangtong-credential.ps1");
 const workbookBuilder = path.join(root, "scripts", "build-import-workbook.py");
 const packingRunner = path.join(root, "scripts", "complete-wms-packing.mjs");
-const nodePath = "C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe";
-const nodeModules = "C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules";
-const queryDbPython = "C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe";
+const nodePath = process.env.SHANGTONG_NODE || process.execPath;
+const queryDbPython = process.env.SHANGTONG_PYTHON || (isWin ? path.join(winRuntime, "python", "python.exe") : "python3");
 const queryDbScript = path.join(root, "scripts", "query-erp-db.py");
 const pythonVendorPath = path.join(root, "scripts", "vendor");
 const pythonEnv = { PYTHONPATH: [pythonVendorPath, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) };
 const port = Number(process.env.SHANGTONG_TOOL_PORT || 4176);
+const listenHost = process.env.SHANGTONG_TOOL_HOST || "127.0.0.1";
 const jobs = new Map();
 const optionsCatalogCache = new Map();
 const wmsAuthCache = new Map();
@@ -1118,4 +1120,4 @@ const server = http.createServer(async (request, response) => {
   }
 });
 
-server.listen(port, "127.0.0.1", () => console.log(`Shangtong WMS Tool: http://127.0.0.1:${port}`));
+server.listen(port, listenHost, () => console.log(`Shangtong WMS Tool: http://${listenHost}:${port}`));
