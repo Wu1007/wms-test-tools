@@ -441,16 +441,17 @@ async function preflight() {
     const data = await response.json();
     if (data.environment) applyEnvironment(data.environment);
     hasStoredShangtongCredential = Boolean(data.shangtongCredentialReady);
-    const labels = { dbConfig: "商通数据库", wmsDbConfig: "WMS 数据库", credential: "商通凭据", cookie: "Cookie", importScript: "导入脚本", pushScript: "推送脚本" };
-    const loginManaged = currentEnvironment.credentialPromptOnMissing ? new Set(["credential", "cookie"]) : new Set();
-    const visibleChecks = data.checks.filter(item => !loginManaged.has(item.key));
+    const labels = { credential: "商通凭据", cookie: "Cookie", importScript: "导入脚本", pushScript: "推送脚本" };
+    const hiddenChecks = new Set(["dbConfig", "wmsDbConfig", ...(currentEnvironment.credentialPromptOnMissing ? ["credential", "cookie"] : [])]);
+    const visibleChecks = data.checks.filter(item => !hiddenChecks.has(item.key));
     const shangtongSession = currentEnvironment.credentialPromptOnMissing
       ? `<span class="check-chip ${data.shangtongCredentialReady ? "ready" : ""}"><i data-lucide="${data.shangtongCredentialReady ? "check" : "key-round"}"></i>商通 ${data.shangtongCredentialReady ? "已认证" : "首次执行时认证"}</span>`
       : "";
-    elements.checks.innerHTML = visibleChecks.map(item => `<span class="check-chip ${item.ready ? "ready" : "missing"}"><i data-lucide="${item.ready ? "check" : "x"}"></i>${escapeHtml(item.label || labels[item.key] || item.key)}</span>`).join("") + shangtongSession + `<span class="check-chip ${data.wmsTokenReady ? "ready" : "missing"}"><i data-lucide="${data.wmsTokenReady ? "check" : "key-round"}"></i>WMS ${data.wmsTokenReady ? "已认证" : "执行时认证"}</span>`;
+    const wmsLabel = data.wmsTokenReady ? "已认证" : "自动登录失败";
+    elements.checks.innerHTML = visibleChecks.map(item => `<span class="check-chip ${item.ready ? "ready" : "missing"}"><i data-lucide="${item.ready ? "check" : "x"}"></i>${escapeHtml(item.label || labels[item.key] || item.key)}</span>`).join("") + shangtongSession + `<span class="check-chip ${data.wmsTokenReady ? "ready" : "missing"}"><i data-lucide="${data.wmsTokenReady ? "check" : "key-round"}"></i>WMS ${wmsLabel}</span>`;
     const ready = visibleChecks.filter(item => item.ready).length + (data.shangtongCredentialReady ? 1 : 0) + (data.wmsTokenReady ? 1 : 0);
     elements.environmentTitle.textContent = currentEnvironment.executionEnabled
-      ? (data.missingConfigMessage || `${ready}/${visibleChecks.length + (currentEnvironment.credentialPromptOnMissing ? 2 : 1)} 项本机依赖就绪`)
+      ? (data.missingConfigMessage || data.wmsAuthError || `${ready}/${visibleChecks.length + (currentEnvironment.credentialPromptOnMissing ? 2 : 1)} 项配置就绪`)
       : (currentEnvironment.setupMessage || "环境准备中");
     icons();
   } catch (error) { elements.environmentTitle.textContent = "环境检查失败"; toast(error.message, true); }

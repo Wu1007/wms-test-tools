@@ -43,8 +43,6 @@ const sharedPaths = {
 
 function environmentDependencies(environment) {
   return [
-    { key: "dbConfig", label: "商通数据库配置", filePath: environment.shangtongDbConfigPath },
-    { key: "wmsDbConfig", label: "WMS数据库配置", filePath: environment.wmsDbConfigPath },
     ...(environment.shangtongAuthMode === "direct-entry"
       ? []
       : [{ key: "credential", label: "商通登录凭据", filePath: environment.credentialPath }]),
@@ -54,6 +52,36 @@ function environmentDependencies(environment) {
     { key: "importScript", label: "导入脚本", filePath: sharedPaths.importScript },
     { key: "pushScript", label: "推送脚本", filePath: sharedPaths.pushScript },
   ];
+}
+
+function requestJson(url, { method = "GET", body, timeout = 15000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const payload = body == null ? null : JSON.stringify(body);
+    const req = http.request({
+      hostname: target.hostname,
+      port: target.port || 80,
+      path: `${target.pathname}${target.search}`,
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        ...(payload ? { "Content-Length": Buffer.byteLength(payload) } : {}),
+      },
+    }, res => {
+      const chunks = [];
+      res.on("data", chunk => chunks.push(chunk));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+        resolve({ status: res.statusCode, data });
+      });
+    });
+    req.on("error", reject);
+    req.setTimeout(timeout, () => req.destroy(new Error(`请求超时（${timeout}ms）`)));
+    if (payload) req.write(payload);
+    req.end();
+  });
 }
 
 function environmentIdFrom(searchParams) {
@@ -116,14 +144,12 @@ async function ensureWmsAuth(environment, location) {
   const normalizedLocation = location === "Guangzhou" ? "GUANGZHOU" : "QUANZHOU";
   const cached = cachedWmsAuth(environment, normalizedLocation);
   if (cached) return cached;
-  const response = await fetch(wmsAuthBrokerUrl, {
+  const response = await requestJson(wmsAuthBrokerUrl, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ env: environment.wmsAuthEnvironment, location: normalizedLocation }),
-    signal: AbortSignal.timeout(15000),
+    body: { env: environment.wmsAuthEnvironment, location: normalizedLocation },
   });
-  if (!response.ok) throw new Error(`WMS自动登录失败（HTTP ${response.status}）`);
-  const payload = await response.json();
+  if (response.status < 200 || response.status >= 300) throw new Error(`WMS自动登录失败（HTTP ${response.status}）`);
+  const payload = response.data;
   const headers = payload?.success?.headers || {};
   const authorization = headers.authorization || headers.Authorization || "";
   const token = String(authorization).replace(/^Bearer\s+/i, "");
@@ -846,7 +872,10 @@ async function api(request, response, pathname) {
     const checks = await checkedEnvironmentDependencies(environment);
     const loginManagedKeys = environment.credentialPromptOnMissing ? ["credential", "cookie"] : [];
     const shangtongCredentialReady = await exists(environment.credentialPath);
-    try { await ensureWmsAuth(environment, environment.defaultLocation); } catch {}
+    let wmsAuthError = "";
+    try { await ensureWmsAuth(environment, environment.defaultLocation); } catch (error) {
+      wmsAuthError = error instanceof Error ? error.message : String(error);
+    }
     const wmsReady = Boolean(cachedWmsAuth(environment, environment.defaultLocation.toUpperCase()));
     return json(response, 200, {
       environment: publicEnvironment(environment),
@@ -854,6 +883,7 @@ async function api(request, response, pathname) {
       shangtongCredentialReady,
       missingConfigMessage: missingDependencyMessage(environment, checks, loginManagedKeys),
       wmsTokenReady: wmsReady,
+      wmsAuthError,
       realExecutionReady: checks.every(item => item.ready || loginManagedKeys.includes(item.key)),
     });
   }
@@ -1013,7 +1043,8 @@ async function api(request, response, pathname) {
     const dependencyChecks = await checkedEnvironmentDependencies(environment);
     const ignoredDependencyKeys = [
       ...(runtimeAuth ? ["credential", "cookie"] : []),
-      ...(!steps.some(step => ["push", "wave", "picking", "scan", "packing", "verify"].includes(step)) ? ["wmsDbConfig"] : []),
+      "dbConfig",
+      "wmsDbConfig",
     ];
     const dependencyMessage = missingDependencyMessage(environment, dependencyChecks, ignoredDependencyKeys);
     if (dependencyMessage) return json(response, 409, { message: dependencyMessage });
