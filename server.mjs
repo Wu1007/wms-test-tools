@@ -605,6 +605,9 @@ async function runFile(file, args, options = {}) {
       } catch { return ""; }
     }, "");
     const errorBlock = stderr.match(/(?:^|\r?\n)Error:\s*([\s\S]*?)(?=\r?\n\s+at\s|\r?\nNode\.js\s|$)/)?.[1];
+    const namedError = stderr.split(/\r?\n/).map(line => line.trim()).find(line =>
+      /^(ReferenceError|TypeError|SyntaxError|RangeError|URIError|EvalError|Error|AggregateError):\s*/.test(line)
+    );
     const traceback = (() => {
       const lines = stderr.split(/\r?\n/);
       const start = lines.findIndex(line => /^Traceback \(most recent call last\):/.test(line));
@@ -614,9 +617,10 @@ async function runFile(file, args, options = {}) {
       return last ? `Python: ${last}` : tail.slice(0, 6).join("；");
     })();
     const message = (structuredMessage
+      || namedError
       || errorBlock
       || traceback
-      || stderr.split(/\r?\n/).find(line => line.trim() && !line.includes("file://") && !line.trim().startsWith("at ") && !/^Traceback \(most recent call last\):/.test(line))
+      || stderr.split(/\r?\n/).find(line => line.trim() && !line.includes("file://") && !line.trim().startsWith("at ") && !/^Traceback \(most recent call last\):/.test(line) && !/const |let |var |await |function /.test(line))
       || error.message
       || "子流程执行失败")
       .replace(/<br\s*\/?\s*>/gi, "\n")
@@ -706,6 +710,9 @@ function wmsProcessEnvironment(environment, location) {
     WMS_LOCATION: normalizedLocation,
     WMS_DB_CONFIG: environment.wmsDbConfigPath,
     WMS_QUERY_DATABASE: environment.wmsDatabase,
+    WMS_QUERY_PYTHON: queryDbPython,
+    WMS_QUERY_SCRIPT: queryDbScript,
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, "--experimental-fetch"].filter(Boolean).join(" "),
   };
 }
 

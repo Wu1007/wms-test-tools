@@ -1,3 +1,27 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout !== "function") {
+  AbortSignal.timeout = (ms) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  };
+}
+if (typeof globalThis.fetch !== "function") {
+  try {
+    const undici = require("undici");
+    globalThis.fetch = undici.fetch;
+    globalThis.Headers = undici.Headers;
+    globalThis.Request = undici.Request;
+    globalThis.Response = undici.Response;
+  } catch {
+    // Node 16 hosts should start with --experimental-fetch
+  }
+}
+if (typeof Object.hasOwn !== "function") {
+  Object.hasOwn = (obj, prop) => Object.prototype.hasOwnProperty.call(obj, prop);
+}
+
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
@@ -23,7 +47,7 @@ const baseUrl = String(process.env.WMS_BASE_URL || environment.wmsBaseUrl).repla
 const brokerUrl = String(process.env.WMS_AUTH_BROKER_URL || "http://172.16.8.95:5050/api-default-headers");
 const authEnvironment = String(process.env.WMS_AUTH_ENVIRONMENT || environmentId);
 const location = String(process.env.WMS_LOCATION || "QUANZHOU").toUpperCase();
-const pythonPath = String(process.env.WMS_QUERY_PYTHON || "C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe");
+const pythonPath = String(process.env.WMS_QUERY_PYTHON || (process.platform === "win32" ? "C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe" : "python3"));
 const queryScript = String(process.env.WMS_QUERY_SCRIPT || path.join(path.dirname(fileURLToPath(import.meta.url)), "query-erp-db.py"));
 const queryDatabase = String(process.env.WMS_QUERY_DATABASE || "nsy_wms");
 const queryConfig = String(process.env.WMS_DB_CONFIG || "").trim();
