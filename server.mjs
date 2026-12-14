@@ -334,6 +334,14 @@ async function queryShangtong(environment, sql, params = []) {
   }
 }
 
+function findLast(list, predicate) {
+  const items = Array.isArray(list) ? list : [];
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    if (predicate(items[index], index, items)) return items[index];
+  }
+  return undefined;
+}
+
 function idList(value) {
   return String(value || "").split(",").map(item => item.trim()).filter(item => /^\d+$/.test(item)).slice(0, 30);
 }
@@ -910,7 +918,7 @@ async function executeReal(job) {
       const orders = result.wmsOrders || await Promise.all(orderNos.map(tid => findWmsOrder(environment, tid)));
       wmsKeys.filter(key => job.steps.includes(key)).forEach(key => beginStep(job, key));
       const packed = [];
-      const targetWmsStep = wmsKeys.findLast(key => job.steps.includes(key));
+      const targetWmsStep = findLast(wmsKeys, key => job.steps.includes(key));
       for (const order of orders) {
         const stdout = await runFile(nodePath, [packingRunner, order.stockout_order_id, "", "", "", "", targetWmsStep], {
           timeout: 180000,
@@ -918,7 +926,7 @@ async function executeReal(job) {
           onStdoutLine: line => logReviewTaskEvent(job, line),
         });
         const events = stdout.split(/\r?\n/).filter(line => line.startsWith("{")).map(line => JSON.parse(line));
-        const completed = events.findLast(event => event.step === "complete");
+        const completed = findLast(events, event => event.step === "complete");
         if (!completed) throw new Error(`${order.stockout_order_no} 未返回${stepMeta[targetWmsStep].label}完成结果`);
         packed.push(completed);
       }
@@ -967,7 +975,7 @@ async function resumeWms(job) {
         onStdoutLine: line => logReviewTaskEvent(job, line),
       });
       const events = stdout.split(/\r?\n/).filter(line => line.startsWith("{")).map(line => JSON.parse(line));
-      const completed = events.findLast(event => event.step === "complete");
+      const completed = findLast(events, event => event.step === "complete");
       if (!completed) throw new Error(`${order.stockout_order_no} 未返回续跑完成结果`);
       packed.push(completed);
     }
