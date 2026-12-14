@@ -19,6 +19,7 @@ const winRuntime = "C:/Users/Administrator/.cache/codex-runtimes/codex-primary-r
 const powershellPath = process.env.SHANGTONG_PWSH || (isWin ? path.join(winRuntime, "native", "powershell", "pwsh.exe") : "pwsh");
 const shangtongDbScript = path.join(root, "scripts", "shangtong-db.ps1");
 const shangtongQueryWrapper = path.join(root, "scripts", "query-shangtong.ps1");
+const shangtongQueryScript = path.join(root, "scripts", "query-shangtong-db.py");
 const importRunner = path.join(root, "scripts", "import-shangtong-order.ps1");
 const credentialSaver = path.join(root, "scripts", "save-shangtong-credential.ps1");
 const workbookBuilder = path.join(root, "scripts", "build-import-workbook.py");
@@ -27,7 +28,11 @@ const nodePath = process.env.SHANGTONG_NODE || process.execPath;
 const queryDbPython = process.env.SHANGTONG_PYTHON || (isWin ? path.join(winRuntime, "python", "python.exe") : "python3");
 const queryDbScript = path.join(root, "scripts", "query-erp-db.py");
 const pythonVendorPath = path.join(root, "scripts", "vendor");
-const pythonEnv = { PYTHONPATH: [pythonVendorPath, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) };
+const pythonEnv = {
+  ...(isWin || process.env.SHANGTONG_FORCE_VENDOR_PYMYSQL === "1"
+    ? { PYTHONPATH: [pythonVendorPath, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) }
+    : (process.env.PYTHONPATH ? { PYTHONPATH: process.env.PYTHONPATH } : {})),
+};
 const port = Number(process.env.SHANGTONG_TOOL_PORT || 4176);
 const listenHost = process.env.SHANGTONG_TOOL_HOST || "127.0.0.1";
 const jobs = new Map();
@@ -91,6 +96,18 @@ function requestJson(url, { method = "GET", body, timeout = 15000 } = {}) {
 function environmentIdFrom(searchParams) {
   const candidate = String(searchParams.get("environment") || "test");
   return Object.hasOwn(environments, candidate) ? candidate : "test";
+}
+
+function resolveEnvironment(id) {
+  const base = getEnvironment(id);
+  const environment = { ...base };
+  if (process.env.SHANGTONG_DB_CONFIG) environment.shangtongDbConfigPath = process.env.SHANGTONG_DB_CONFIG;
+  if (process.env.WMS_DB_CONFIG || process.env.TEST_ERP_DB_CONFIG) {
+    environment.wmsDbConfigPath = process.env.WMS_DB_CONFIG || process.env.TEST_ERP_DB_CONFIG;
+  }
+  if (process.env.SHANGTONG_COOKIE_PATH) environment.cookiePath = process.env.SHANGTONG_COOKIE_PATH;
+  if (process.env.SHANGTONG_CREDENTIAL_PATH) environment.credentialPath = process.env.SHANGTONG_CREDENTIAL_PATH;
+  return environment;
 }
 
 function scopedLibraryKey(environmentId, spaceId) {
@@ -279,16 +296,28 @@ async function writeSkuLibrary(library) {
 
 async function queryShangtong(environment, sql, params = []) {
   try {
-    const { stdout } = await execFileAsync(powershellPath, ["-NoProfile", "-File", shangtongQueryWrapper, "-ScriptPath", shangtongDbScript, "-ConfigPath", environment.shangtongDbConfigPath, "-Sql", sql, "-ParamsJson", JSON.stringify(params)], {
-      windowsHide: true,
-      timeout: 45000,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    const payload = JSON.parse(stdout.trim());
+    let stdout = "";
+    if (isWin && process.env.SHANGTONG_FORCE_PY_QUERY !== "1") {
+      ({ stdout } = await execFileAsync(powershellPath, ["-NoProfile", "-File", shangtongQueryWrapper, "-ScriptPath", shangtongDbScript, "-ConfigPath", environment.shangtongDbConfigPath, "-Sql", sql, "-ParamsJson", JSON.stringify(params)], {
+        windowsHide: true,
+        timeout: 45000,
+        maxBuffer: 4 * 1024 * 1024,
+      }));
+    } else {
+      stdout = await runFile(queryDbPython, [shangtongQueryScript, "--sql", sql, "--params", JSON.stringify(params), "--config", environment.shangtongDbConfigPath], {
+        timeout: 45000,
+        env: {
+          ...pythonEnv,
+          SHANGTONG_DB_CONFIG: environment.shangtongDbConfigPath,
+        },
+      });
+    }
+    const lines = String(stdout || "").trim().split(/\r?\n/).filter(Boolean);
+    const payload = JSON.parse(lines.length ? lines[lines.length - 1] : "{}");
     return Array.isArray(payload.rows) ? payload.rows : [];
   } catch (error) {
     const message = String(error?.stderr || error?.message || "");
-    if (/TCP Provider|access.*socket|network-related|server was not found|server was not accessible/i.test(message)) {
+    if (/TCP Provider|access.*socket|network-related|server was not found|server was not accessible|timed out|connection refused/i.test(message)) {
       throw new Error(`${environment.label}商通数据库端口不可达，无法读取店铺、仓库和物流方式`);
     }
     throw new Error("商通数据库查询失败，请检查本机数据库配置");
@@ -634,6 +663,8 @@ function databaseEnvironment(environment) {
   return {
     ...pythonEnv,
     TEST_ERP_DB_CONFIG: environment.wmsDbConfigPath,
+    WMS_DB_CONFIG: environment.wmsDbConfigPath,
+    SHANGTONG_DB_CONFIG: environment.shangtongDbConfigPath,
   };
 }
 
@@ -902,7 +933,7 @@ async function resumeWms(job) {
 async function api(request, response, pathname) {
   const requestUrl = new URL(request.url, `http://${request.headers.host}`);
   const environmentId = environmentIdFrom(requestUrl.searchParams);
-  const environment = getEnvironment(environmentId);
+  const environment = resolveEnvironment(environmentId);
   if (request.method === "GET" && pathname === "/api/environments") {
     return json(response, 200, { environments: Object.values(environments).map(publicEnvironment) });
   }

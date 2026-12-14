@@ -5,8 +5,15 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "vendor"))
-import pymysql
+# On Linux servers prefer distro pymysql (often 1.0.x on Python 3.6).
+# Windows keeps the vendored copy unless already importable.
+if os.environ.get("SHANGTONG_FORCE_VENDOR_PYMYSQL") == "1" or sys.platform.startswith("win"):
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "vendor"))
+try:
+    import pymysql
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "vendor"))
+    import pymysql
 
 
 ALLOWED_START = re.compile(r"^\s*(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|WITH)\b", re.I)
