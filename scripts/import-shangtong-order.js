@@ -1,6 +1,55 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { chromium } from "playwright";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout !== "function") {
+  AbortSignal.timeout = (ms) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  };
+}
+if (typeof globalThis.fetch !== "function" || typeof globalThis.FormData !== "function" || typeof globalThis.Blob !== "function") {
+  try {
+    const undici = require("undici");
+    if (typeof globalThis.fetch !== "function") globalThis.fetch = undici.fetch;
+    if (typeof globalThis.Headers !== "function") globalThis.Headers = undici.Headers;
+    if (typeof globalThis.Request !== "function") globalThis.Request = undici.Request;
+    if (typeof globalThis.Response !== "function") globalThis.Response = undici.Response;
+    if (typeof globalThis.FormData !== "function") globalThis.FormData = undici.FormData;
+    if (typeof globalThis.Blob !== "function") globalThis.Blob = undici.Blob;
+    if (typeof globalThis.File !== "function" && undici.File) globalThis.File = undici.File;
+  } catch {
+    // optional dependency for Node 16 hosts
+  }
+}
+if (typeof globalThis.Blob !== "function") {
+  globalThis.Blob = class Blob {
+    constructor(parts = [], options = {}) {
+      const chunks = parts.map((part) => {
+        if (typeof part === "string") return Buffer.from(part);
+        if (Buffer.isBuffer(part)) return part;
+        if (part instanceof Uint8Array) return Buffer.from(part);
+        return Buffer.from(String(part));
+      });
+      this._buf = Buffer.concat(chunks);
+      this.type = options.type || "";
+      this.size = this._buf.length;
+    }
+    async arrayBuffer() {
+      return this._buf.buffer.slice(this._buf.byteOffset, this._buf.byteOffset + this._buf.byteLength);
+    }
+    stream() {
+      const { Readable } = require("node:stream");
+      return Readable.from(this._buf);
+    }
+  };
+}
+let chromiumLoader = null;
+async function getChromium() {
+  if (!chromiumLoader) chromiumLoader = import("playwright").then(mod => mod.chromium);
+  return chromiumLoader;
+}
 
 function arg(name, fallback) {
   const index = process.argv.indexOf(`--${name}`);
@@ -206,7 +255,7 @@ async function savePlaywrightCookies(session, context, cookiePath) {
 }
 
 async function importThroughBrowser(session, { shangtongBaseUrl, cookiePath, excelPath, storeId, template, spaceId, browserPath }) {
-  const browser = await chromium.launch({ headless: true, executablePath: browserPath });
+  const browser = await (await getChromium()).launch({ headless: true, executablePath: browserPath || undefined });
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const cookies = playwrightCookies(session);

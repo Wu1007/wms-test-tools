@@ -21,6 +21,7 @@ const shangtongDbScript = path.join(root, "scripts", "shangtong-db.ps1");
 const shangtongQueryWrapper = path.join(root, "scripts", "query-shangtong.ps1");
 const shangtongQueryScript = path.join(root, "scripts", "query-shangtong-db.py");
 const importRunner = path.join(root, "scripts", "import-shangtong-order.ps1");
+const importRunnerJs = path.join(root, "scripts", "import-shangtong-order.js");
 const credentialSaver = path.join(root, "scripts", "save-shangtong-credential.ps1");
 const workbookBuilder = path.join(root, "scripts", "build-import-workbook.py");
 const packingRunner = path.join(root, "scripts", "complete-wms-packing.mjs");
@@ -107,6 +108,14 @@ function resolveEnvironment(id) {
   }
   if (process.env.SHANGTONG_COOKIE_PATH) environment.cookiePath = process.env.SHANGTONG_COOKIE_PATH;
   if (process.env.SHANGTONG_CREDENTIAL_PATH) environment.credentialPath = process.env.SHANGTONG_CREDENTIAL_PATH;
+  const defaultCookie = path.join(dataDir, "secrets", `${environment.id}.cookie.txt`);
+  const defaultCredential = path.join(dataDir, "secrets", `${environment.id}-shangtong-login.credential.xml`);
+  const defaultShangtongDb = path.join(dataDir, "secrets", "test-sqlserver.json");
+  const defaultWmsDb = path.join(dataDir, "secrets", "test-erp-db.json");
+  if (!process.env.SHANGTONG_COOKIE_PATH) environment.cookiePath = defaultCookie;
+  if (!process.env.SHANGTONG_CREDENTIAL_PATH) environment.credentialPath = defaultCredential;
+  if (!process.env.SHANGTONG_DB_CONFIG && !isWin) environment.shangtongDbConfigPath = defaultShangtongDb;
+  if (!(process.env.WMS_DB_CONFIG || process.env.TEST_ERP_DB_CONFIG) && !isWin) environment.wmsDbConfigPath = defaultWmsDb;
   return environment;
 }
 
@@ -320,7 +329,8 @@ async function queryShangtong(environment, sql, params = []) {
     if (/TCP Provider|access.*socket|network-related|server was not found|server was not accessible|timed out|connection refused/i.test(message)) {
       throw new Error(`${environment.label}商通数据库端口不可达，无法读取店铺、仓库和物流方式`);
     }
-    throw new Error("商通数据库查询失败，请检查本机数据库配置");
+    const detail = message.replace(/\s+/g, " ").trim().slice(0, 300);
+    throw new Error(detail ? `商通数据库查询失败：${detail}` : "商通数据库查询失败，请检查数据库配置");
   }
 }
 
@@ -401,8 +411,7 @@ async function writeOptionsCacheFile(payload) {
 async function fetchShangtongOptionCatalog(environment) {
   const cached = optionsCatalogCache.get(environment.id);
   if (cached && cached.expiresAt > Date.now()) return cached.catalog;
-  const stdout = await runFile(powershellPath, [
-    "-NoProfile", "-File", importRunner,
+  const stdout = await runShangtongCli(environment, [
     "-ExcelPath", path.join(dataDir, "runs", `options-${environment.id}.xlsx`),
     "-StoreId", "1",
     "-CookiePath", environment.cookiePath,
@@ -588,9 +597,18 @@ async function runFile(file, args, options = {}) {
       } catch { return ""; }
     }, "");
     const errorBlock = stderr.match(/(?:^|\r?\n)Error:\s*([\s\S]*?)(?=\r?\n\s+at\s|\r?\nNode\.js\s|$)/)?.[1];
+    const traceback = (() => {
+      const lines = stderr.split(/\r?\n/);
+      const start = lines.findIndex(line => /^Traceback \(most recent call last\):/.test(line));
+      if (start < 0) return "";
+      const tail = lines.slice(start).map(line => line.trim()).filter(Boolean);
+      const last = [...tail].reverse().find(line => line && !line.startsWith("File ") && !line.startsWith("Traceback"));
+      return last ? `Python: ${last}` : tail.slice(0, 6).join("；");
+    })();
     const message = (structuredMessage
       || errorBlock
-      || stderr.split(/\r?\n/).find(line => line.trim() && !line.includes("file://") && !line.trim().startsWith("at "))
+      || traceback
+      || stderr.split(/\r?\n/).find(line => line.trim() && !line.includes("file://") && !line.trim().startsWith("at ") && !/^Traceback \(most recent call last\):/.test(line))
       || error.message
       || "子流程执行失败")
       .replace(/<br\s*\/?\s*>/gi, "\n")
@@ -799,9 +817,46 @@ function assertWmsOrderItems(stockoutOrderNo, expectedItems, actualRows) {
   }
 }
 
+async function runShangtongCli(environment, args, options = {}) {
+  if (isWin && process.env.SHANGTONG_FORCE_NODE_IMPORT !== "1") {
+    return runFile(powershellPath, ["-NoProfile", "-File", importRunner, ...args], options);
+  }
+  const mapped = [];
+  const pushArg = (name, value) => {
+    if (value === undefined || value === null || value === "") return;
+    mapped.push("--" + name, String(value));
+  };
+  for (let i = 0; i < args.length; i += 1) {
+    const token = String(args[i] || "");
+    if (!token.startsWith("-")) continue;
+    const key = token.replace(/^-*/, "");
+    const next = args[i + 1];
+    const isSwitch = next === undefined || String(next).startsWith("-");
+    const map = {
+      ExcelPath: "excel-path", StoreId: "store-id", CookiePath: "cookie-path", CredentialPath: "credential-path",
+      SpaceId: "space-id", BaseUrl: "base-url", SsoBaseUrl: "sso-base-url", ClientId: "client-id",
+      AuthMode: "auth-mode", Operation: "operation", Tid: "tid", LogisticsName: "logistics-name",
+      DeliveryLocation: "delivery-location", Template: "template",
+    };
+    if (key === "ConfirmRunGlobalJob") { mapped.push("--confirm-run-global-job", "true"); continue; }
+    if (key === "AuthOnly") { mapped.push("--auth-only", "true"); continue; }
+    if (map[key] && !isSwitch) { pushArg(map[key], next); i += 1; }
+  }
+  if (!mapped.includes("--base-url")) pushArg("base-url", environment.shangtongBaseUrl);
+  if (!mapped.includes("--sso-base-url")) pushArg("sso-base-url", environment.ssoBaseUrl);
+  if (!mapped.includes("--client-id")) pushArg("client-id", environment.shangtongClientId);
+  if (!mapped.includes("--auth-mode")) pushArg("auth-mode", environment.shangtongAuthMode);
+  if (process.env.SHANGTONG_BROWSER_PATH) pushArg("browser-path", process.env.SHANGTONG_BROWSER_PATH);
+  const env = {
+    ...(options.env || {}),
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, options?.env?.NODE_OPTIONS, "--experimental-fetch"].filter(Boolean).join(" "),
+  };
+  return runFile(nodePath, [importRunnerJs, ...mapped], { ...options, env });
+}
+
 async function executeReal(job) {
   const input = job.input;
-  const environment = getEnvironment(input.environment);
+  const environment = resolveEnvironment(input.environment);
   const orderNos = generatedOrderNos(input);
   const runDir = path.join(dataDir, "runs", job.id);
   const inputPath = path.join(runDir, "input.json");
@@ -826,14 +881,14 @@ async function executeReal(job) {
     if (job.steps.includes("import")) {
       beginStep(job, "import");
       await runFile(queryDbPython, [workbookBuilder, inputPath, workbookPath]);
-      await runFile(powershellPath, ["-NoProfile", "-File", importRunner, ...common, "-Operation", "import"], { timeout: 240000, env: shangtongProcessEnvironment });
+      await runShangtongCli(environment, [...common, "-Operation", "import"], { timeout: 240000, env: shangtongProcessEnvironment });
       await waitForShangtongOrders(environment, orderNos);
       await waitForShangtongItems(environment, orderNos, input.items);
       finishStep(job, "import", `${orderNos.length}个商通订单已提交导入`); result.completedSteps.push("import");
     }
     if (job.steps.includes("prematch")) {
       beginStep(job, "prematch");
-      for (const tid of orderNos) await runFile(powershellPath, ["-NoProfile", "-File", importRunner, ...common, "-Operation", "prematch", "-Tid", tid, "-LogisticsName", input.logisticsName, "-DeliveryLocation", input.location], { timeout: 240000, env: shangtongProcessEnvironment });
+      for (const tid of orderNos) await runShangtongCli(environment, [...common, "-Operation", "prematch", "-Tid", tid, "-LogisticsName", input.logisticsName, "-DeliveryLocation", input.location], { timeout: 240000, env: shangtongProcessEnvironment });
       await refreshPrematchSkuItems(result, environment, orderNos, input.items);
       const shortages = await findShangtongShortages(environment, orderNos);
       if (shortages.length) throw new Error(`商通预配未完成，缺货SKU：${formatShangtongShortages(shortages)}`);
@@ -841,7 +896,7 @@ async function executeReal(job) {
     }
     if (job.steps.includes("push")) {
       beginStep(job, "push");
-      for (const tid of orderNos) await runFile(powershellPath, ["-NoProfile", "-File", importRunner, ...common, "-Operation", "push", "-Tid", tid, "-LogisticsName", input.logisticsName, "-DeliveryLocation", input.location, "-ConfirmRunGlobalJob"], { timeout: 240000, env: shangtongProcessEnvironment });
+      for (const tid of orderNos) await runShangtongCli(environment, [...common, "-Operation", "push", "-Tid", tid, "-LogisticsName", input.logisticsName, "-DeliveryLocation", input.location, "-ConfirmRunGlobalJob"], { timeout: 240000, env: shangtongProcessEnvironment });
       result.wmsOrders = [];
       for (const tid of orderNos) result.wmsOrders.push(await findWmsOrder(environment, tid));
       result.wmsOrderNos = result.wmsOrders.map(item => item.stockout_order_no);
@@ -898,7 +953,7 @@ async function executeReal(job) {
 
 async function resumeWms(job) {
   const orders = job.result?.wmsOrders || [];
-  const environment = getEnvironment(job.input.environment);
+  const environment = resolveEnvironment(job.input.environment);
   if (!orders.length) throw new Error("历史记录缺少WMS出库单信息，无法安全续跑");
   const wmsKeys = ["wave", "picking", "scan", "packing"];
   try {
