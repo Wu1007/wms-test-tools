@@ -51,6 +51,26 @@ async function getChromium() {
   return chromiumLoader;
 }
 
+function buildMultipartFile(fieldName, fileName, contentType, bytes) {
+  const boundary = "----wmsToolForm" + Date.now().toString(16) + Math.random().toString(16).slice(2);
+  const head = Buffer.from(
+    `--${boundary}
+` +
+    `Content-Disposition: form-data; name="${fieldName}"; filename="${fileName}"
+` +
+    `Content-Type: ${contentType}
+
+`,
+    "utf8",
+  );
+  const tail = Buffer.from(`
+--${boundary}--
+`, "utf8");
+  const body = Buffer.concat([head, Buffer.from(bytes), tail]);
+  return { body, contentType: `multipart/form-data; boundary=${boundary}` };
+}
+
+
 function arg(name, fallback) {
   const index = process.argv.indexOf(`--${name}`);
   return index >= 0 ? process.argv[index + 1] : fallback;
@@ -557,11 +577,21 @@ async function listShangtongOptions(session, shangtongBaseUrl) {
     return;
   }
   const bytes = await fs.readFile(excelPath);
-  const form = new FormData();
-  form.append("excelFile", new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), path.basename(excelPath));
+  const multipart = buildMultipartFile(
+    "excelFile",
+    path.basename(excelPath),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    bytes,
+  );
   const upload = await session.request(`${shangtongBaseUrl}/Mvc/Controller/OrderManage/OrderProcessing.aspx?action=GetImportUrl`, {
     label: "上传商通订单文件",
-    method: "POST", headers: { "X-Requested-With": "XMLHttpRequest", Referer: orderPageUrl }, body: form,
+    method: "POST",
+    headers: {
+      "X-Requested-With": "XMLHttpRequest",
+      Referer: orderPageUrl,
+      "Content-Type": multipart.contentType,
+    },
+    body: multipart.body,
   });
   const uploadText = await upload.text();
   let uploadBody;
